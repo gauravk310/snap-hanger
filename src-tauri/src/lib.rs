@@ -202,6 +202,71 @@ fn update_note_text(
 }
 
 #[tauri::command]
+fn get_item_image_bytes(state: State<'_, Arc<SharedState>>, id: String) -> Result<tauri::ipc::Response, String> {
+    let path = state
+        .items
+        .lock()
+        .map_err(|_| "lock failed".to_string())?
+        .iter()
+        .find(|i| i.id == id && i.kind == ItemKind::Image)
+        .map(|i| i.path.clone())
+        .ok_or_else(|| "image not found".to_string())?;
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn copy_image_bytes(png_bytes: Vec<u8>) -> bool {
+    clipboard::copy_png_bytes_to_clipboard(&png_bytes)
+}
+
+#[tauri::command]
+fn save_edited_image(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+    id: String,
+    png_bytes: Vec<u8>,
+) -> bool {
+    let Ok(img) = image::load_from_memory(&png_bytes) else {
+        return false;
+    };
+    let mut updated = false;
+    if let Ok(mut items) = state.items.lock() {
+        if let Some(it) = items.iter_mut().find(|i| i.id == id && i.kind == ItemKind::Image) {
+            let path = std::path::Path::new(&it.path);
+            let is_jpeg = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg"))
+                .unwrap_or(false);
+            let saved = if is_jpeg {
+                img.to_rgb8().save(path).is_ok()
+            } else {
+                img.save(path).is_ok()
+            };
+            if saved {
+                if let Some((thumb_path, w, h)) =
+                    clipboard::make_thumbnail(path, &state.thumbs_dir, &it.id)
+                {
+                    it.thumb_path = Some(thumb_path);
+                    it.width = w;
+                    it.height = h;
+                } else {
+                    it.width = img.width();
+                    it.height = img.height();
+                }
+                updated = true;
+            }
+        }
+    }
+    if updated {
+        state.save_items();
+        let _ = app.emit("items-updated", ());
+    }
+    updated
+}
+
+#[tauri::command]
 fn search_items(state: State<'_, Arc<SharedState>>, query: String) -> Vec<String> {
     let words: Vec<String> = ocr::fold_text(&query)
         .split_whitespace()
@@ -457,6 +522,9 @@ pub fn run() {
             reveal_item,
             markup_item,
             update_note_text,
+            get_item_image_bytes,
+            copy_image_bytes,
+            save_edited_image,
             search_items,
             set_hit_rects,
             set_overlay_lock,

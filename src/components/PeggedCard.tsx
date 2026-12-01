@@ -9,8 +9,10 @@ interface Props {
   item: PeggedItem;
   selected: boolean;
   breezeTick: number;
+  imageVersion?: number;
   onSelect: (id: string, shift: boolean) => void;
   onCopy: (id: string) => void;
+  onOpenEditor?: (item: PeggedItem) => void;
   onDoubleClick: (id: string) => void;
   onLongPress: (id: string) => void;
   onDelete: (id: string) => void;
@@ -23,8 +25,10 @@ export const PeggedCard: React.FC<Props> = ({
   item,
   selected,
   breezeTick,
+  imageVersion = 0,
   onSelect,
   onCopy,
+  onOpenEditor,
   onDoubleClick,
   onLongPress,
   onDelete,
@@ -39,8 +43,13 @@ export const PeggedCard: React.FC<Props> = ({
   const pressTimer = useRef<number | null>(null);
   const longPressed = useRef(false);
 
-  const imgSrc =
+  const baseImgSrc =
     item.kind === "image" ? convertFileSrc(item.thumbPath ?? item.path) : undefined;
+  const imgSrc = baseImgSrc
+    ? imageVersion > 0
+      ? `${baseImgSrc}?v=${imageVersion}`
+      : baseImgSrc
+    : undefined;
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
@@ -72,7 +81,14 @@ export const PeggedCard: React.FC<Props> = ({
 
   const handleClick = (e: React.MouseEvent) => {
     if (longPressed.current) return;
-    onSelect(item.id, e.shiftKey);
+    if (e.shiftKey) {
+      onSelect(item.id, true);
+      return;
+    }
+    onSelect(item.id, false);
+    if (item.kind === "image" && onOpenEditor) {
+      onOpenEditor(item);
+    }
   };
 
   return (
@@ -94,7 +110,9 @@ export const PeggedCard: React.FC<Props> = ({
       onMouseUp={cancelPress}
       onMouseLeave={cancelPress}
       onClick={handleClick}
-      onDoubleClick={() => onDoubleClick(item.id)}
+      onDoubleClick={() => {
+        if (item.kind !== "image") onDoubleClick(item.id);
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         onContextMenu(e, item);

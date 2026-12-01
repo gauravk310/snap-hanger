@@ -15,6 +15,7 @@ import {
 import { HitRect, PeggedItem } from "./types";
 import { PeggedCard } from "./components/PeggedCard";
 import { HeldView } from "./components/HeldView";
+import { ImageEditorModal } from "./components/ImageEditorModal";
 
 interface ContextMenuState {
   x: number;
@@ -45,6 +46,8 @@ const LineOverlay: React.FC = () => {
   const [breezeTick, setBreezeTick] = useState(0);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [editingNote, setEditingNote] = useState<{ id: string; text: string } | null>(null);
+  const [editingImage, setEditingImage] = useState<PeggedItem | null>(null);
+  const [imageVersion, setImageVersion] = useState(0);
 
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
@@ -87,6 +90,7 @@ const LineOverlay: React.FC = () => {
     const u3 = listen("line-hidden", () => {
       setRevealed(false);
       setCtxMenu(null);
+      setEditingImage(null);
       setSearchOpen(false);
       setQuery("");
       setMatchedIds(null);
@@ -128,8 +132,8 @@ const LineOverlay: React.FC = () => {
   }, [syncHitRects]);
 
   useEffect(() => {
-    invoke("set_overlay_lock", { locked: Boolean(ctxMenu || editingNote) });
-  }, [ctxMenu, editingNote]);
+    invoke("set_overlay_lock", { locked: Boolean(ctxMenu || editingNote || editingImage) });
+  }, [ctxMenu, editingNote, editingImage]);
 
   useEffect(() => {
     if (!query.trim()) {
@@ -142,7 +146,7 @@ const LineOverlay: React.FC = () => {
   // Global key shortcuts while line is active
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!revealed) return;
+      if (!revealed || editingImage) return;
       if (e.key === "Escape") {
         if (editingNote) {
           setEditingNote(null);
@@ -171,7 +175,7 @@ const LineOverlay: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [revealed, searchOpen, ctxMenu, editingNote, selectedIds]);
+  }, [revealed, searchOpen, ctxMenu, editingNote, editingImage, selectedIds]);
 
   const shownItems = useMemo(() => {
     const filtered =
@@ -245,8 +249,10 @@ const LineOverlay: React.FC = () => {
             item={item}
             selected={selectedIds.has(item.id)}
             breezeTick={breezeTick}
+            imageVersion={imageVersion}
             onSelect={handleSelect}
             onCopy={(id) => invoke("copy_item", { id })}
+            onOpenEditor={(it) => setEditingImage(it)}
             onDoubleClick={(id) => invoke("open_item", { id })}
             onLongPress={handleLongPress}
             onDelete={(id) => invoke("delete_items", { ids: [id] })}
@@ -268,8 +274,10 @@ const LineOverlay: React.FC = () => {
             item={item}
             selected={selectedIds.has(item.id)}
             breezeTick={breezeTick}
+            imageVersion={imageVersion}
             onSelect={handleSelect}
             onCopy={(id) => invoke("copy_item", { id })}
+            onOpenEditor={(it) => setEditingImage(it)}
             onDoubleClick={(id) => invoke("open_item", { id })}
             onLongPress={handleLongPress}
             onDelete={(id) => invoke("delete_items", { ids: [id] })}
@@ -445,6 +453,13 @@ const LineOverlay: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+      {editingImage && (
+        <ImageEditorModal
+          item={editingImage}
+          onClose={() => setEditingImage(null)}
+          onSaved={() => setImageVersion((v) => v + 1)}
+        />
       )}
     </div>
   );

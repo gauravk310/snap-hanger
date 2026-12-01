@@ -522,7 +522,17 @@ fn set_clipboard_image_and_file(path: &Path) -> bool {
     let Ok(img) = image::open(path) else {
         return set_clipboard_files(&[path.to_string_lossy().to_string()]);
     };
-    let rgba = img.to_rgba8();
+    set_clipboard_image_rgba(&img.to_rgba8(), Some(path))
+}
+
+pub fn copy_png_bytes_to_clipboard(bytes: &[u8]) -> bool {
+    let Ok(img) = image::load_from_memory(bytes) else {
+        return false;
+    };
+    set_clipboard_image_rgba(&img.to_rgba8(), None)
+}
+
+fn set_clipboard_image_rgba(rgba: &image::RgbaImage, file_path: Option<&Path>) -> bool {
     let w = rgba.width();
     let h = rgba.height();
     let header_size = std::mem::size_of::<BITMAPINFOHEADER>();
@@ -565,8 +575,10 @@ fn set_clipboard_image_and_file(path: &Path) -> bool {
             }
         }
         // Also attach CF_HDROP so Explorer / apps accepting files work
-        if let Some(hdrop_handle) = alloc_hdrop(&[path.to_string_lossy().to_string()]) {
-            let _ = SetClipboardData(CF_HDROP, hdrop_handle);
+        if let Some(p) = file_path {
+            if let Some(hdrop_handle) = alloc_hdrop(&[p.to_string_lossy().to_string()]) {
+                let _ = SetClipboardData(CF_HDROP, hdrop_handle);
+            }
         }
         let _ = CloseClipboard();
         ok
