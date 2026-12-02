@@ -59,7 +59,7 @@ fn handle_fs_event(app: &AppHandle, state: &Arc<SharedState>, event: Event) {
     let watch_on = state
         .settings
         .lock()
-        .map(|s| s.watch_screenshots)
+        .map(|s| s.active && s.watch_screenshots)
         .unwrap_or(true);
     if !watch_on {
         return;

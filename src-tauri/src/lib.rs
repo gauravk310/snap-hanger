@@ -26,18 +26,170 @@ fn get_settings(state: State<'_, Arc<SharedState>>) -> AppSettings {
         .unwrap_or_default()
 }
 
+fn parse_key_code(token: &str) -> Option<Code> {
+    match token.trim().to_ascii_uppercase().as_str() {
+        "A" => Some(Code::KeyA),
+        "B" => Some(Code::KeyB),
+        "C" => Some(Code::KeyC),
+        "D" => Some(Code::KeyD),
+        "E" => Some(Code::KeyE),
+        "F" => Some(Code::KeyF),
+        "G" => Some(Code::KeyG),
+        "H" => Some(Code::KeyH),
+        "I" => Some(Code::KeyI),
+        "J" => Some(Code::KeyJ),
+        "K" => Some(Code::KeyK),
+        "L" => Some(Code::KeyL),
+        "M" => Some(Code::KeyM),
+        "N" => Some(Code::KeyN),
+        "O" => Some(Code::KeyO),
+        "P" => Some(Code::KeyP),
+        "Q" => Some(Code::KeyQ),
+        "R" => Some(Code::KeyR),
+        "S" => Some(Code::KeyS),
+        "T" => Some(Code::KeyT),
+        "U" => Some(Code::KeyU),
+        "V" => Some(Code::KeyV),
+        "W" => Some(Code::KeyW),
+        "X" => Some(Code::KeyX),
+        "Y" => Some(Code::KeyY),
+        "Z" => Some(Code::KeyZ),
+        "0" => Some(Code::Digit0),
+        "1" => Some(Code::Digit1),
+        "2" => Some(Code::Digit2),
+        "3" => Some(Code::Digit3),
+        "4" => Some(Code::Digit4),
+        "5" => Some(Code::Digit5),
+        "6" => Some(Code::Digit6),
+        "7" => Some(Code::Digit7),
+        "8" => Some(Code::Digit8),
+        "9" => Some(Code::Digit9),
+        "F1" => Some(Code::F1),
+        "F2" => Some(Code::F2),
+        "F3" => Some(Code::F3),
+        "F4" => Some(Code::F4),
+        "F5" => Some(Code::F5),
+        "F6" => Some(Code::F6),
+        "F7" => Some(Code::F7),
+        "F8" => Some(Code::F8),
+        "F9" => Some(Code::F9),
+        "F10" => Some(Code::F10),
+        "F11" => Some(Code::F11),
+        "F12" => Some(Code::F12),
+        "SPACE" => Some(Code::Space),
+        "TAB" => Some(Code::Tab),
+        "BACKQUOTE" | "`" => Some(Code::Backquote),
+        "MINUS" | "-" => Some(Code::Minus),
+        "EQUAL" | "=" => Some(Code::Equal),
+        "UP" | "ARROWUP" => Some(Code::ArrowUp),
+        "DOWN" | "ARROWDOWN" => Some(Code::ArrowDown),
+        "LEFT" | "ARROWLEFT" => Some(Code::ArrowLeft),
+        "RIGHT" | "ARROWRIGHT" => Some(Code::ArrowRight),
+        _ => None,
+    }
+}
+
+fn parse_shortcut(spec: &str) -> Option<Shortcut> {
+    let mut mods = Modifiers::empty();
+    let mut key: Option<Code> = None;
+    for part in spec.split('+').map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        match part.to_ascii_uppercase().as_str() {
+            "CTRL" | "CONTROL" => mods |= Modifiers::CONTROL,
+            "SHIFT" => mods |= Modifiers::SHIFT,
+            "ALT" => mods |= Modifiers::ALT,
+            "WIN" | "SUPER" | "META" => mods |= Modifiers::SUPER,
+            other => {
+                key = parse_key_code(other);
+            }
+        }
+    }
+    key.map(|code| Shortcut::new(if mods.is_empty() { None } else { Some(mods) }, code))
+}
+
+fn sync_global_shortcuts(app: &AppHandle, state: &SharedState) -> Result<(), String> {
+    let settings = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+
+    let _ = app.global_shortcut().unregister_all();
+
+    let is_revealed = state.revealed.lock().map(|r| *r).unwrap_or(false);
+    if is_revealed && settings.active {
+        let _ = app
+            .global_shortcut()
+            .register(Shortcut::new(None, Code::Escape));
+    }
+
+    if !settings.active {
+        return Ok(());
+    }
+
+    let toggle_sc = parse_shortcut(&settings.toggle_shortcut)
+        .ok_or_else(|| format!("Invalid Show/Hide shortcut: {}", settings.toggle_shortcut))?;
+    let search_sc = parse_shortcut(&settings.search_shortcut)
+        .ok_or_else(|| format!("Invalid Search shortcut: {}", settings.search_shortcut))?;
+
+    app.global_shortcut()
+        .register(toggle_sc)
+        .map_err(|e| format!("Could not register '{}': {}", settings.toggle_shortcut, e))?;
+    if search_sc != toggle_sc {
+        app.global_shortcut()
+            .register(search_sc)
+            .map_err(|e| format!("Could not register '{}': {}", settings.search_shortcut, e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_settings_window(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return;
+    }
+    let _ = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("index.html?settings=1".into()))
+        .title("Snap Hanger — Shortcuts & Settings")
+        .inner_size(430.0, 470.0)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .center()
+        .build();
+}
+
 #[tauri::command]
 fn update_settings(
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
     settings: AppSettings,
-) -> AppSettings {
+) -> Result<AppSettings, String> {
+    let prev = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+
     if let Ok(mut s) = state.settings.lock() {
         *s = settings.clone();
     }
+
+    if let Err(err) = sync_global_shortcuts(&app, &state) {
+        if let Ok(mut s) = state.settings.lock() {
+            *s = prev;
+        }
+        let _ = sync_global_shortcuts(&app, &state);
+        return Err(err);
+    }
+
+    if !settings.active {
+        win_overlay::hide_line(&app, &state);
+    }
+
     state.save_settings();
     let _ = app.emit("settings-updated", settings.clone());
-    settings
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -399,8 +551,9 @@ fn setup_tray(app: &AppHandle, state: Arc<SharedState>) -> tauri::Result<()> {
         .map(|s| s.clone())
         .unwrap_or_default();
 
-    let toggle_line = MenuItem::with_id(app, "toggle_line", "Show / Hide Line (Ctrl+Shift+H)", true, None::<&str>)?;
-    let search_line = MenuItem::with_id(app, "search_line", "Search Line (Ctrl+Alt+F)", true, None::<&str>)?;
+    let toggle_line = MenuItem::with_id(app, "toggle_line", "Show / Hide Line", true, None::<&str>)?;
+    let search_line = MenuItem::with_id(app, "search_line", "Search Line", true, None::<&str>)?;
+    let open_settings = MenuItem::with_id(app, "open_settings", "Shortcuts & Settings...", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
 
     let chk_img = CheckMenuItem::with_id(app, "chk_images", "Hang Copied Images", true, settings.hang_copied_images, None::<&str>)?;
@@ -418,6 +571,7 @@ fn setup_tray(app: &AppHandle, state: Arc<SharedState>) -> tauri::Result<()> {
         &[
             &toggle_line,
             &search_line,
+            &open_settings,
             &sep1,
             &copy_sub,
             &chk_zoom,
@@ -443,6 +597,9 @@ fn setup_tray(app: &AppHandle, state: Arc<SharedState>) -> tauri::Result<()> {
             }
             "search_line" => {
                 win_overlay::reveal_line(app, &st, true);
+            }
+            "open_settings" => {
+                open_settings_window(app.clone());
             }
             "chk_images" => {
                 if let Ok(mut s) = st.settings.lock() {
@@ -503,17 +660,27 @@ pub fn run() {
                         if event.state() != ShortcutState::Pressed {
                             return;
                         }
-                        if shortcut.matches(Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyH) {
+                        if shortcut.key == Code::Escape && shortcut.mods.is_empty() {
+                            win_overlay::hide_line(app, &st);
+                            return;
+                        }
+                        let settings = st
+                            .settings
+                            .lock()
+                            .map(|s| s.clone())
+                            .unwrap_or_default();
+                        if !settings.active {
+                            return;
+                        }
+                        if parse_shortcut(&settings.toggle_shortcut).is_some_and(|s| s == *shortcut) {
                             let rev = st.revealed.lock().map(|r| *r).unwrap_or(false);
                             if rev {
                                 win_overlay::hide_line(app, &st);
                             } else {
                                 win_overlay::reveal_line(app, &st, false);
                             }
-                        } else if shortcut.matches(Modifiers::CONTROL | Modifiers::ALT, Code::KeyF) {
+                        } else if parse_shortcut(&settings.search_shortcut).is_some_and(|s| s == *shortcut) {
                             win_overlay::reveal_line(app, &st, true);
-                        } else if shortcut.key == Code::Escape && shortcut.mods.is_empty() {
-                            win_overlay::hide_line(app, &st);
                         }
                     }
                 })
@@ -529,11 +696,7 @@ pub fn run() {
             }
 
             let _ = setup_tray(&handle, state.clone());
-
-            let toggle_sc = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyH);
-            let search_sc = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyF);
-            let _ = handle.global_shortcut().register(toggle_sc);
-            let _ = handle.global_shortcut().register(search_sc);
+            let _ = sync_global_shortcuts(&handle, &state);
 
             win_overlay::start_hover_watcher(handle.clone(), state.clone());
             clipboard::start_clipboard_watcher(handle.clone(), state.clone());
@@ -546,6 +709,7 @@ pub fn run() {
             get_items,
             get_settings,
             update_settings,
+            open_settings_window,
             copy_item,
             copy_items,
             toggle_pin,

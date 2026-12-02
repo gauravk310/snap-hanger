@@ -18,6 +18,9 @@ export interface PeggedItem {
 }
 
 export interface AppSettings {
+  active: boolean;
+  toggleShortcut: string;
+  searchShortcut: string;
   hangCopiedImages: boolean;
   hangCopiedText: boolean;
   hangCopiedLinks: boolean;

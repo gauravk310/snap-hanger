@@ -32,9 +32,27 @@ pub struct PeggedItem {
     pub created_at: u64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_toggle_shortcut() -> String {
+    "Ctrl+Shift+H".to_string()
+}
+
+fn default_search_shortcut() -> String {
+    "Ctrl+Alt+F".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default = "default_true")]
+    pub active: bool,
+    #[serde(default = "default_toggle_shortcut")]
+    pub toggle_shortcut: String,
+    #[serde(default = "default_search_shortcut")]
+    pub search_shortcut: String,
     pub hang_copied_images: bool,
     pub hang_copied_text: bool,
     pub hang_copied_links: bool,
@@ -49,6 +67,9 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            active: true,
+            toggle_shortcut: default_toggle_shortcut(),
+            search_shortcut: default_search_shortcut(),
             hang_copied_images: true,
             hang_copied_text: false,
             hang_copied_links: false,

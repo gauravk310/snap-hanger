@@ -16,6 +16,7 @@ import { HitRect, PeggedItem } from "./types";
 import { PeggedCard } from "./components/PeggedCard";
 import { HeldView } from "./components/HeldView";
 import { ImageEditorModal } from "./components/ImageEditorModal";
+import { SettingsView } from "./components/SettingsView";
 
 interface ContextMenuState {
   x: number;
@@ -24,13 +25,16 @@ interface ContextMenuState {
 }
 
 export const App: React.FC = () => {
-  const heldId = useMemo(
-    () => new URLSearchParams(window.location.search).get("held"),
-    []
-  );
+  const params = useMemo(() => new URLSearchParams(window.location.search), []);
+  const heldId = params.get("held");
+  const isSettings = params.get("settings");
 
   if (heldId) {
     return <HeldView itemId={heldId} />;
+  }
+
+  if (isSettings) {
+    return <SettingsView />;
   }
 
   return <LineOverlay />;

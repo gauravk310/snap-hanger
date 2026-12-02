@@ -200,7 +200,9 @@ unsafe fn handle_clipboard_update(hwnd: HWND, app: &AppHandle, state: &Arc<Share
         .map(|s| s.clone())
         .unwrap_or_default();
 
-    if !settings.hang_copied_images && !settings.hang_copied_text && !settings.hang_copied_links {
+    if !settings.active
+        || (!settings.hang_copied_images && !settings.hang_copied_text && !settings.hang_copied_links)
+    {
         return;
     }
 
