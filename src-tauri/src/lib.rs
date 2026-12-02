@@ -267,6 +267,39 @@ fn save_edited_image(
 }
 
 #[tauri::command]
+async fn save_image_as(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+    id: String,
+    png_bytes: Vec<u8>,
+    format: String,
+) -> Result<bool, String> {
+    let img = image::load_from_memory(&png_bytes).map_err(|e| e.to_string())?;
+    let default_name = state
+        .items
+        .lock()
+        .ok()
+        .and_then(|items| items.iter().find(|i| i.id == id).map(|i| i.title.clone()))
+        .unwrap_or_else(|| "image".to_string());
+
+    let owner_hwnd = app
+        .get_webview_window("line")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(chosen) = shell_ops::pick_save_path(owner_hwnd, &default_name, &format) else {
+            return Ok(false);
+        };
+        shell_ops::write_image_as(&img, std::path::Path::new(&chosen), &format)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn search_items(state: State<'_, Arc<SharedState>>, query: String) -> Vec<String> {
     let words: Vec<String> = ocr::fold_text(&query)
         .split_whitespace()
@@ -525,6 +558,7 @@ pub fn run() {
             get_item_image_bytes,
             copy_image_bytes,
             save_edited_image,
+            save_image_as,
             search_items,
             set_hit_rects,
             set_overlay_lock,

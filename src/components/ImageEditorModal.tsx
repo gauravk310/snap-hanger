@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowUpRight,
   Check,
+  ChevronDown,
   Circle,
   Copy,
   Crop,
@@ -18,9 +19,11 @@ import {
   X,
 } from "lucide-react";
 import { PeggedItem } from "../types";
+import appLogo from "../assets/logo.png";
 
 type ToolKind = "pen" | "highlighter" | "eraser" | "shape" | "crop";
 type ShapeKind = "rect" | "circle" | "arrow" | "line";
+type CropDragMode = "nw" | "ne" | "sw" | "se" | "n" | "s" | "w" | "e" | "move";
 
 interface Point {
   x: number;
@@ -73,6 +76,60 @@ const COLORS = [
 ];
 
 const SIZES = [3, 6, 12, 20];
+
+const SAVE_FORMATS = [
+  { ext: "png", label: "PNG" },
+  { ext: "jpg", label: "JPG" },
+  { ext: "jpeg", label: "JPEG" },
+  { ext: "webp", label: "WebP" },
+  { ext: "pdf", label: "PDF" },
+] as const;
+
+function hitTestCropHandle(pt: Point, r: Rect, tol: number): CropDragMode | null {
+  const left = r.x;
+  const right = r.x + r.w;
+  const top = r.y;
+  const bottom = r.y + r.h;
+
+  const nearLeft = Math.abs(pt.x - left) <= tol;
+  const nearRight = Math.abs(pt.x - right) <= tol;
+  const nearTop = Math.abs(pt.y - top) <= tol;
+  const nearBottom = Math.abs(pt.y - bottom) <= tol;
+  const inX = pt.x >= left - tol && pt.x <= right + tol;
+  const inY = pt.y >= top - tol && pt.y <= bottom + tol;
+
+  if (nearLeft && nearTop) return "nw";
+  if (nearRight && nearTop) return "ne";
+  if (nearLeft && nearBottom) return "sw";
+  if (nearRight && nearBottom) return "se";
+  if (nearTop && inX) return "n";
+  if (nearBottom && inX) return "s";
+  if (nearLeft && inY) return "w";
+  if (nearRight && inY) return "e";
+  if (pt.x > left && pt.x < right && pt.y > top && pt.y < bottom) return "move";
+  return null;
+}
+
+function cropModeCursor(mode: CropDragMode | null): string {
+  switch (mode) {
+    case "nw":
+    case "se":
+      return "nwse-resize";
+    case "ne":
+    case "sw":
+      return "nesw-resize";
+    case "n":
+    case "s":
+      return "ns-resize";
+    case "w":
+    case "e":
+      return "ew-resize";
+    case "move":
+      return "move";
+    default:
+      return "crosshair";
+  }
+}
 
 function distToSegment(p: Point, a: Point, b: Point): number {
   const dx = b.x - a.x;
@@ -204,7 +261,12 @@ export const ImageEditorModal: React.FC<Props> = ({ item, onClose, onSaved }) =>
   const [showOptions, setShowOptions] = useState(false);
 
   const [cropRect, setCropRect] = useState<Rect | null>(null);
-  const cropDragStart = useRef<Point | null>(null);
+  const [cropCursor, setCropCursor] = useState<string>("crosshair");
+  const cropDragState = useRef<{
+    mode: CropDragMode | "new";
+    startPt: Point;
+    origRect: Rect;
+  } | null>(null);
   const isDrawing = useRef(false);
   const erasedInDrag = useRef(false);
   const preEraseOps = useRef<DrawOp[] | null>(null);
@@ -212,6 +274,19 @@ export const ImageEditorModal: React.FC<Props> = ({ item, onClose, onSaved }) =>
   const [copiedFlash, setCopiedFlash] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [saveMenuOpen, setSaveMenuOpen] = useState(false);
+  const saveGroupRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!saveMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (saveGroupRef.current && !saveGroupRef.current.contains(e.target as Node)) {
+        setSaveMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [saveMenuOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -274,9 +349,44 @@ export const ImageEditorModal: React.FC<Props> = ({ item, onClose, onSaved }) =>
       ctx.rect(cropRect.x, cropRect.y, cropRect.w, cropRect.h);
       ctx.fill("evenodd");
 
+      const lw = Math.max(2, Math.round(Math.max(w, h) / 450));
       ctx.strokeStyle = "#38bdf8";
-      ctx.lineWidth = Math.max(2, Math.round(Math.max(w, h) / 400));
+      ctx.lineWidth = lw;
       ctx.strokeRect(cropRect.x, cropRect.y, cropRect.w, cropRect.h);
+
+      // Subtle rule-of-thirds lines
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+      ctx.lineWidth = Math.max(1, lw * 0.5);
+      for (let i = 1; i <= 2; i++) {
+        const gx = cropRect.x + (cropRect.w * i) / 3;
+        const gy = cropRect.y + (cropRect.h * i) / 3;
+        ctx.beginPath();
+        ctx.moveTo(gx, cropRect.y);
+        ctx.lineTo(gx, cropRect.y + cropRect.h);
+        ctx.moveTo(cropRect.x, gy);
+        ctx.lineTo(cropRect.x + cropRect.w, gy);
+        ctx.stroke();
+      }
+
+      // Corner & edge-midpoint drag handles
+      const hs = Math.max(8, lw * 3.2);
+      const handles: Point[] = [
+        { x: cropRect.x, y: cropRect.y },
+        { x: cropRect.x + cropRect.w / 2, y: cropRect.y },
+        { x: cropRect.x + cropRect.w, y: cropRect.y },
+        { x: cropRect.x, y: cropRect.y + cropRect.h / 2 },
+        { x: cropRect.x + cropRect.w, y: cropRect.y + cropRect.h / 2 },
+        { x: cropRect.x, y: cropRect.y + cropRect.h },
+        { x: cropRect.x + cropRect.w / 2, y: cropRect.y + cropRect.h },
+        { x: cropRect.x + cropRect.w, y: cropRect.y + cropRect.h },
+      ];
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = "#0284c7";
+      ctx.lineWidth = Math.max(1.5, lw * 0.65);
+      for (const hp of handles) {
+        ctx.fillRect(hp.x - hs / 2, hp.y - hs / 2, hs, hs);
+        ctx.strokeRect(hp.x - hs / 2, hp.y - hs / 2, hs, hs);
+      }
       ctx.restore();
     }
   }, [snapshot, activeOp, tool, cropRect]);
@@ -381,6 +491,14 @@ export const ImageEditorModal: React.FC<Props> = ({ item, onClose, onSaved }) =>
     };
   };
 
+  const getCropHitTolerance = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return 16;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0) return 16;
+    return Math.max(14, (canvas.width / rect.width) * 14);
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0 || !snapshot) return;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -388,7 +506,18 @@ export const ImageEditorModal: React.FC<Props> = ({ item, onClose, onSaved }) =>
     const pt = toCanvasPoint(e);
 
     if (tool === "crop") {
-      cropDragStart.current = pt;
+      if (cropRect) {
+        const mode = hitTestCropHandle(pt, cropRect, getCropHitTolerance());
+        if (mode) {
+          cropDragState.current = { mode, startPt: pt, origRect: { ...cropRect } };
+          return;
+        }
+      }
+      cropDragState.current = {
+        mode: "new",
+        startPt: pt,
+        origRect: { x: pt.x, y: pt.y, w: 0, h: 0 },
+      };
       setCropRect({ x: pt.x, y: pt.y, w: 0, h: 0 });
       return;
     }
@@ -431,14 +560,67 @@ export const ImageEditorModal: React.FC<Props> = ({ item, onClose, onSaved }) =>
     if (!snapshot) return;
     const pt = toCanvasPoint(e);
 
-    if (tool === "crop" && cropDragStart.current) {
-      const s = cropDragStart.current;
-      setCropRect({
-        x: Math.min(s.x, pt.x),
-        y: Math.min(s.y, pt.y),
-        w: Math.abs(pt.x - s.x),
-        h: Math.abs(pt.y - s.y),
-      });
+    if (tool === "crop") {
+      const drag = cropDragState.current;
+      if (!drag) {
+        if (cropRect) {
+          const mode = hitTestCropHandle(pt, cropRect, getCropHitTolerance());
+          setCropCursor(cropModeCursor(mode));
+        } else {
+          setCropCursor("crosshair");
+        }
+        return;
+      }
+
+      const { w, h } = getBaseSize(snapshot.image);
+      const minSize = Math.min(24, w, h);
+      const clampX = (v: number) => Math.max(0, Math.min(w, v));
+      const clampY = (v: number) => Math.max(0, Math.min(h, v));
+
+      if (drag.mode === "new") {
+        const sx = clampX(drag.startPt.x);
+        const sy = clampY(drag.startPt.y);
+        const ex = clampX(pt.x);
+        const ey = clampY(pt.y);
+        setCropRect({
+          x: Math.min(sx, ex),
+          y: Math.min(sy, ey),
+          w: Math.abs(ex - sx),
+          h: Math.abs(ey - sy),
+        });
+        return;
+      }
+
+      const dx = pt.x - drag.startPt.x;
+      const dy = pt.y - drag.startPt.y;
+      const o = drag.origRect;
+
+      if (drag.mode === "move") {
+        const nx = Math.max(0, Math.min(w - o.w, o.x + dx));
+        const ny = Math.max(0, Math.min(h - o.h, o.y + dy));
+        setCropRect({ x: nx, y: ny, w: o.w, h: o.h });
+        return;
+      }
+
+      let left = o.x;
+      let top = o.y;
+      let right = o.x + o.w;
+      let bottom = o.y + o.h;
+
+      if (drag.mode.includes("w")) {
+        left = Math.max(0, Math.min(right - minSize, o.x + dx));
+      }
+      if (drag.mode.includes("e")) {
+        right = Math.min(w, Math.max(left + minSize, o.x + o.w + dx));
+      }
+      if (drag.mode.includes("n")) {
+        top = Math.max(0, Math.min(bottom - minSize, o.y + dy));
+      }
+      if (drag.mode.includes("s")) {
+        bottom = Math.min(h, Math.max(top + minSize, o.y + o.h + dy));
+      }
+
+      setCropRect({ x: left, y: top, w: right - left, h: bottom - top });
       return;
     }
 
@@ -465,7 +647,7 @@ export const ImageEditorModal: React.FC<Props> = ({ item, onClose, onSaved }) =>
 
   const handlePointerUp = () => {
     if (tool === "crop") {
-      cropDragStart.current = null;
+      cropDragState.current = null;
       return;
     }
 
@@ -553,13 +735,42 @@ export const ImageEditorModal: React.FC<Props> = ({ item, onClose, onSaved }) =>
     }
   };
 
+  const handleSaveAs = async (format: string) => {
+    setSaveMenuOpen(false);
+    if (busy) return;
+    setBusy(true);
+    try {
+      const bytes = await exportPngBytes();
+      if (bytes) {
+        const ok = await invoke<boolean>("save_image_as", {
+          id: item.id,
+          pngBytes: bytes,
+          format,
+        });
+        if (ok) {
+          setSavedFlash(true);
+          window.setTimeout(() => setSavedFlash(false), 1100);
+        }
+      }
+    } catch (err) {
+      console.error("Save As failed:", err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const selectTool = (next: ToolKind) => {
     if (tool === next && (next === "pen" || next === "highlighter" || next === "shape")) {
       setShowOptions((v) => !v);
     } else {
       setTool(next);
       setShowOptions(next === "pen" || next === "highlighter" || next === "shape");
-      if (next !== "crop") setCropRect(null);
+      if (next === "crop" && snapshot) {
+        const { w, h } = getBaseSize(snapshot.image);
+        setCropRect({ x: 0, y: 0, w, h });
+      } else if (next !== "crop") {
+        setCropRect(null);
+      }
     }
   };
 
@@ -570,23 +781,50 @@ export const ImageEditorModal: React.FC<Props> = ({ item, onClose, onSaved }) =>
       <div className="editor-modal">
         <div className="editor-header">
           <div className="editor-title">
-            <span className="editor-title-text">{item.title}</span>
+            <img className="editor-logo" src={appLogo} alt="SnapHanger" />
+            <span className="editor-title-text">SnapHanger</span>
+          </div>
+          <div className="editor-header-actions">
             {dims && (
               <span className="editor-dims">
                 {dims.w} × {dims.h}
               </span>
             )}
-          </div>
-          <div className="editor-header-actions">
-            <button
-              className="editor-action-btn"
-              onClick={handleSave}
-              disabled={busy || !snapshot}
-              title="Save changes"
-            >
-              {savedFlash ? <Check size={15} color="#4ade80" /> : <Save size={15} />}
-              <span>{savedFlash ? "Saved" : "Save"}</span>
-            </button>
+            <div className="editor-save-group" ref={saveGroupRef}>
+              <button
+                className="editor-action-btn editor-save-main"
+                onClick={handleSave}
+                disabled={busy || !snapshot}
+                title="Save changes"
+              >
+                {savedFlash ? <Check size={15} color="#4ade80" /> : <Save size={15} />}
+                <span>{savedFlash ? "Saved" : "Save"}</span>
+              </button>
+              <button
+                className="editor-action-btn editor-save-arrow"
+                onClick={() => setSaveMenuOpen((v) => !v)}
+                disabled={busy || !snapshot}
+                title="Save as..."
+              >
+                <ChevronDown size={14} />
+              </button>
+
+              {saveMenuOpen && (
+                <div className="editor-save-menu">
+                  <div className="editor-save-menu-title">Save as</div>
+                  {SAVE_FORMATS.map((f) => (
+                    <button
+                      key={f.ext}
+                      className="editor-save-menu-item"
+                      onClick={() => handleSaveAs(f.ext)}
+                    >
+                      <span>{f.label}</span>
+                      <span className="editor-save-ext">.{f.ext}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <button
               className="editor-action-btn"
               onClick={handleCopy}
@@ -607,6 +845,7 @@ export const ImageEditorModal: React.FC<Props> = ({ item, onClose, onSaved }) =>
             <canvas
               ref={canvasRef}
               className={`editor-canvas tool-${tool}`}
+              style={tool === "crop" ? { cursor: cropCursor } : undefined}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
